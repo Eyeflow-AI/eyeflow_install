@@ -73,7 +73,7 @@ def install_pack(app_token, pack_info):
     if not os.path.isfile(manifest_filename):
         create_edge_manifest(app_token)
     else:
-        update_edge_manifest(pack_doc)
+        utils.update_edge_manifest(pack_doc)
 
     return True
 #----------------------------------------------------------------------------------------------------------------------------------
@@ -95,7 +95,7 @@ def upgrade_eyeflow_version(app_token):
     # with open(os.path.join(CONFIG["file-service"]["run_folder"], "manifest.json")) as fp:
     #     manifest = json.load(fp)
 
-    manifest = get_edge_manifest()
+    manifest = utils.get_edge_manifest()
     arch = utils.get_device_arch()
     os_version = utils.get_os_version()
 
@@ -267,57 +267,16 @@ def create_edge_manifest(app_token):
 #----------------------------------------------------------------------------------------------------------------------------------
 
 
-def get_edge_manifest():
-    manifest_filename = os.path.join(CONFIG["file-service"]["data_folder"], "edge_manifest.json")
-    if (not os.path.isfile(manifest_filename)):
-        log.error(f"Could not find the manifest file: {manifest_filename}. Need to generate first")
-        sys.exit(1)
-
-    with open(manifest_filename, 'r') as fp:
-        packs = json.load(fp)
-
-    return packs
-#----------------------------------------------------------------------------------------------------------------------------------
-
-
-def update_edge_manifest(component_doc):
-    packs = get_edge_manifest()
-    if "dependencies" not in component_doc:
-        log.error(f"Component has not 'dependencies': {component_doc['pack_name']}")
-        component_doc["dependencies"] = {}
-
-    for dep in component_doc["dependencies"]:
-        if dep == "edge_sdk_libs" and component_doc["dependencies"][dep]["min"] == "24.01.28":
-            component_doc["dependencies"][dep]["min"] = "1.0.0"
-            component_doc["dependencies"][dep]["max"] = "1.*"
-        if dep == "eyeflow_edge" and component_doc["dependencies"][dep]["max"] == "0.9.63":
-            component_doc["dependencies"][dep]["max"] = "0.9.*"
-
-    packs[component_doc["pack_id"]] = {
-        "info": {
-            "name": component_doc["pack_name"],
-            "version": component_doc["version"],
-            "date": datetime.datetime.strptime(component_doc["filedate"], "%Y-%m-%dT%H:%M:%S.%f%z")
-        },
-        "dependencies": component_doc["dependencies"]
-    }
-
-    manifest_filename = os.path.join(CONFIG["file-service"]["data_folder"], "edge_manifest.json")
-    with open(manifest_filename, 'w') as fp:
-        json.dump(packs, fp, default=str, indent=2)
-#----------------------------------------------------------------------------------------------------------------------------------
-
-
 def get_last_version(app_token, pack_doc, upgrade_eyeflow):
     log.info(f"Get version for pack {pack_doc['pack_name']}-{pack_doc['pack_id']}")
 
-    packs = get_edge_manifest()
+    packs = utils.get_edge_manifest()
     pack_names = {}
     for pack_id in packs:
         pack_names[packs[pack_id]["info"]["name"]] = pack_id
 
     if "dependencies" in pack_doc:
-        dep_list = check_dependencies(pack_doc["dependencies"], packs, pack_names)
+        dep_list = utils.check_dependencies(pack_doc["dependencies"], packs, pack_names)
         if not dep_list or len(dep_list) == 0:
             return pack_doc["version"]
         elif upgrade_eyeflow:
@@ -333,72 +292,13 @@ def get_last_version(app_token, pack_doc, upgrade_eyeflow):
         version_list = sorted(pack_doc["version_list"], key=lambda x: datetime.datetime.strptime(x["date"], "%Y-%m-%dT%H:%M:%S.%f%z"), reverse=True)
         for version in version_list:
             if "dependencies" in version:
-                dep_list = check_dependencies(version["dependencies"], packs, pack_names)
+                dep_list = utils.check_dependencies(version["dependencies"], packs, pack_names)
                 if not dep_list:
                     return version["version"]
 
     log.info(f"Invalid dependency for pack: {pack_doc['dependencies']}")
 
     return None
-#----------------------------------------------------------------------------------------------------------------------------------
-
-
-def check_dependencies(dependencies, packs, pack_names):
-    dep_list = []
-    for dep in dependencies:
-        if dep not in pack_names:
-            log.info(f"Invalid dependency for pack: {dep}")
-            dep_list.append({
-                "pack_name": dep,
-                "pack_id": dependencies[dep]["pack_id"] if "pack_id" in dependencies[dep] else "",
-                "version": dependencies[dep]["min"]}
-            )
-            continue
-
-        dep_ver_min = dependencies[dep]["min"].split(".")
-        dep_ver_max = dependencies[dep]["max"].split(".")
-
-        if dep == "edge_sdk_libs" and dep_ver_min[0] == '2':
-            dep_ver_min[0] = '24'
-            dep_ver_min[1] = '*'
-            dep_ver_max[0] = '25'
-            dep_ver_max[1] = '*'
-
-        pack_version = packs[pack_names[dep]]["info"]["version"].split(".")
-        pack_ver_int = 0
-        dep_ver_min_int = 0
-        dep_ver_max_int = 0
-        for level in range(3):
-            if level >= len(dep_ver_min):
-                dep_ver_min_int *= 1000
-            elif dep_ver_min[level] == "*":
-                dep_ver_min_int *= 1000
-            else:
-                dep_ver_min_int = (dep_ver_min_int * 1000) + int(dep_ver_min[level])
-
-            if level >= len(dep_ver_max):
-                dep_ver_max_int = (dep_ver_max_int * 1000) + 999
-            elif dep_ver_max[level] == "*":
-                dep_ver_max_int = (dep_ver_max_int * 1000) + 999
-            else:
-                dep_ver_max_int = (dep_ver_max_int * 1000) + int(dep_ver_max[level])
-
-            if level >= len(pack_version):
-                pack_ver_int *= 1000
-            else:
-                pack_ver_int = (pack_ver_int * 1000) + int(pack_version[level])
-
-        # log.info(f"DepVer Min: {dep_ver_min}-{dep_ver_min_int} - DepVer Max: {dep_ver_max}-{dep_ver_max_int} - PackVer: {pack_version}-{pack_ver_int}")
-        if pack_ver_int < dep_ver_min_int or pack_ver_int > dep_ver_max_int:
-            # log.info(f"Invalid dependency for pack: {dep} - Pack-ver: {packs[pack_names[dep]]['info']['version']} != [Dep-ver Min: {dependencies[dep]['min']} - Max: {dependencies[dep]['max']}]")
-            dep_list.append({
-                "pack_name": dep,
-                "pack_id": dependencies[dep]["pack_id"] if "pack_id" in dependencies[dep] else "",
-                "version": dependencies[dep]["min"]}
-            )
-            break
-
-    return dep_list
 #----------------------------------------------------------------------------------------------------------------------------------
 
 
@@ -465,7 +365,7 @@ def upgrade_components(app_token, flow_data, upgrade_eyeflow):
                 with tarfile.open(pack_filename, 'r') as tar:
                     tar.extractall(component_dest)
 
-                update_edge_manifest(pack_doc)
+                utils.update_edge_manifest(pack_doc)
 
         elif pack_cloud_doc is None and pack_local_doc is None:
             log.error(f'Fail getting component {comp["component_name"]}-{comp["component_id"]}')

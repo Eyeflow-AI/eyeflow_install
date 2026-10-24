@@ -22,65 +22,6 @@ import utils
 #----------------------------------------------------------------------------------------------------------------------------------
 
 
-def check_dependencies(dependencies, packs, pack_names):
-    dep_list = []
-    for dep in dependencies:
-        if dep not in pack_names:
-            log.info(f"Need dependency for pack: {dep}")
-            dep_list.append({
-                "pack_name": dep,
-                "pack_id": dependencies[dep]["pack_id"] if "pack_id" in dependencies[dep] else "",
-                "version": dependencies[dep]["min"]}
-            )
-            continue
-
-        dep_ver_min = dependencies[dep]["min"].split(".")
-        dep_ver_max = dependencies[dep]["max"].split(".")
-
-        if dep == "edge_sdk_libs" and dep_ver_min[0] == '2':
-            dep_ver_min[0] = '24'
-            dep_ver_min[1] = '*'
-            dep_ver_max[0] = '25'
-            dep_ver_max[1] = '*'
-
-        pack_version = packs[pack_names[dep]]["info"]["version"].split(".")
-        pack_ver_int = 0
-        dep_ver_min_int = 0
-        dep_ver_max_int = 0
-        for level in range(3):
-            if level >= len(dep_ver_min):
-                dep_ver_min_int *= 1000
-            elif dep_ver_min[level] == "*":
-                dep_ver_min_int *= 1000
-            else:
-                dep_ver_min_int = (dep_ver_min_int * 1000) + int(dep_ver_min[level])
-
-            if level >= len(dep_ver_max):
-                dep_ver_max_int = (dep_ver_max_int * 1000) + 999
-            elif dep_ver_max[level] == "*":
-                dep_ver_max_int = (dep_ver_max_int * 1000) + 999
-            else:
-                dep_ver_max_int = (dep_ver_max_int * 1000) + int(dep_ver_max[level])
-
-            if level >= len(pack_version):
-                pack_ver_int *= 1000
-            else:
-                pack_ver_int = (pack_ver_int * 1000) + int(pack_version[level])
-
-        # log.info(f"DepVer Min: {dep_ver_min}-{dep_ver_min_int} - DepVer Max: {dep_ver_max}-{dep_ver_max_int} - PackVer: {pack_version}-{pack_ver_int}")
-        if pack_ver_int < dep_ver_min_int or pack_ver_int > dep_ver_max_int:
-            # log.info(f"Invalid dependency for pack: {dep} - Pack-ver: {packs[pack_names[dep]]['info']['version']} != [Dep-ver Min: {dependencies[dep]['min']} - Max: {dependencies[dep]['max']}]")
-            dep_list.append({
-                "pack_name": dep,
-                "pack_id": dependencies[dep]["pack_id"] if "pack_id" in dependencies[dep] else "",
-                "version": dependencies[dep]["min"]}
-            )
-            break
-
-    return dep_list
-#----------------------------------------------------------------------------------------------------------------------------------
-
-
 def download_pack(pack_name):
     app_info, app_token = utils.get_license()
 
@@ -123,22 +64,47 @@ def download_pack(pack_name):
 #----------------------------------------------------------------------------------------------------------------------------------
 
 
-def install_pack(pack_name):
+def get_pending_dependencies(pack_doc):
+    packs = utils.get_edge_manifest(required=False)
+    pack_names = {packs[pack_id]["info"]["name"]: pack_id for pack_id in packs}
+    return utils.check_dependencies(pack_doc.get("dependencies") or {}, packs, pack_names)
+#----------------------------------------------------------------------------------------------------------------------------------
+
+
+def install_pack(pack_name, parents=()):
     try:
+        if pack_name in parents:
+            log.error(f"Circular dependency installing pack {pack_name}: {' -> '.join(parents)}")
+            return False
+
         pack_doc, pack_filename = download_pack(pack_name)
         if pack_doc is None or pack_filename is None:
             log.error(f"Fail installing pack {pack_name}")
             return False
+
+        dep_list = get_pending_dependencies(pack_doc)
+        for dep in dep_list:
+            log.info(f"Installing dependency {dep['pack_name']} for pack {pack_name}")
+            if not install_pack(dep["pack_name"], parents + (pack_name,)):
+                log.error(f"Fail installing dependency {dep['pack_name']} for pack {pack_name}")
+                return False
+
+        if dep_list:
+            dep_list = get_pending_dependencies(pack_doc)
+            if dep_list:
+                log.error(f"Dependencies of pack {pack_name} not satisfied after install: {[d['pack_name'] for d in dep_list]}")
+                return False
 
         retcode, stdout, stderr = utils.install_pack(pack_doc, pack_filename)
         if retcode != 0:
             log.error(f"Fail installing pack {pack_name}")
             sys.exit(1)
 
+        utils.update_edge_manifest(pack_doc)
         log.info(f"Pack {pack_name} installed successfully: {stdout}")
 
     except Exception as excp:
-        log.error(f'Failing downloading pack: {pack_name} - {excp}')
+        log.error(f'Failing installing pack: {pack_name} - {excp}')
         return False
 
     return True
@@ -164,4 +130,5 @@ elif "endpoint_id" in app_info:
     log.info(f'Endpoint ID: {app_info["endpoint_id"]}')
 
 utils.check_license(app_info)
-install_pack(args.pack_name)
+if not install_pack(args.pack_name):
+    sys.exit(1)

@@ -1,3 +1,5 @@
+#!/bin/bash
+
 echo "Edge installation started"
 
 apt update
@@ -91,7 +93,12 @@ then
   mv run_flow_monitor.sh /opt/eyeflow/run/.
   chmod +x /opt/eyeflow/run/run_flow.sh
 
-  gsettings set org.gnome.desktop.background picture-uri file:///opt/eyeflow/install/eyeflow-background.jpg
+  # O script roda como root, sem sessao grafica: gsettings precisa rodar como eyeflow, com HOME dele e um bus dbus proprio
+  BACKGROUND_URI=file:///opt/eyeflow/install/eyeflow-background.jpg
+  for key in picture-uri picture-uri-dark;
+  do
+    sudo -H -u eyeflow dbus-run-session -- gsettings set org.gnome.desktop.background $key "$BACKGROUND_URI" || echo "Could not set $key for user eyeflow"
+  done
 fi
 
 if [ ! -f /opt/eyeflow/run/edge.license ];
