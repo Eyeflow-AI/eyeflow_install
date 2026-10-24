@@ -27,6 +27,7 @@ then
   echo "Installing Python libs"
   apt-get install -y --no-install-recommends \
       libhdf5-dev \
+      apt-utils \
       python3 \
       python3-pip \
       python3-dev \
