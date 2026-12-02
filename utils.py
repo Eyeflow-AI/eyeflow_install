@@ -468,16 +468,137 @@ def get_ip():
 #----------------------------------------------------------------------------------------------------------------------------------
 
 
-def get_device_sn():
-    try:
-        filename = "/sys/class/dmi/id/product_uuid"
-        if os.path.isfile(filename):
-            with open(filename, 'r') as fp:
-                device_id = fp.readline()
+DEFAULT_DEVICE_SN = "00000000-0000-0000-0000-000000000000"
 
-            return device_id.rstrip()
-    except:
+_INVALID_SN_VALUES = {
+    "",
+    "none",
+    "null",
+    "0",
+    "default string",
+    "not specified",
+    "not applicable",
+    "not available",
+    "to be filled by o.e.m.",
+    "to be filled by oem",
+    "system serial number",
+    "chassis serial number",
+    "serial number",
+    "0123456789",
+    "123456789",
+    "03000200-0400-0500-0006-000700080009",
+    "ffffffff-ffff-ffff-ffff-ffffffffffff",
+}
+
+
+def _valid_sn(value):
+    if not value:
         return None
+
+    value = value.strip().strip("\x00").strip()
+    if value.lower() in _INVALID_SN_VALUES:
+        return None
+
+    # all zeros / all 'f' (ignoring separators)
+    chars = set(value.replace("-", "").replace(":", "").replace(" ", "").lower())
+    if not chars or chars <= {"0"} or chars <= {"f"}:
+        return None
+
+    return value
+
+
+def _read_sn_file(filename):
+    try:
+        if os.path.isfile(filename):
+            with open(filename, 'r', errors='ignore') as fp:
+                return _valid_sn(fp.read())
+    except Exception:
+        pass
+
+    return None
+
+
+def _run_sn_cmd(cmd):
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+
+                # wmic-like output: "SerialNumber\n<value>"
+                if line.lower() in ("serialnumber", "uuid"):
+                    continue
+
+                sn = _valid_sn(line)
+                if sn:
+                    return sn
+    except Exception:
+        pass
+
+    return None
+
+
+def get_device_sn():
+    """
+    Try several sources to get a unique serial number of the machine.
+    Returns DEFAULT_DEVICE_SN when nothing could be found.
+    """
+    try:
+        # DMI files (x86). product_uuid / product_serial usually require root
+        for filename in [
+            "/sys/class/dmi/id/product_uuid",
+            "/sys/class/dmi/id/product_serial",
+            "/sys/class/dmi/id/board_serial",
+            "/sys/class/dmi/id/chassis_serial",
+            # device-tree (ARM boards: Jetson, Raspberry Pi, etc)
+            "/sys/firmware/devicetree/base/serial-number",
+            "/proc/device-tree/serial-number",
+        ]:
+            sn = _read_sn_file(filename)
+            if sn:
+                return sn
+
+        # dmidecode (works when running as root or with sudo without password)
+        for cmd in [
+            ["dmidecode", "-s", "system-uuid"],
+            ["dmidecode", "-s", "system-serial-number"],
+            ["dmidecode", "-s", "baseboard-serial-number"],
+            ["sudo", "-n", "dmidecode", "-s", "system-uuid"],
+            ["sudo", "-n", "dmidecode", "-s", "system-serial-number"],
+        ]:
+            if shutil.which(cmd[0]):
+                sn = _run_sn_cmd(cmd)
+                if sn:
+                    return sn
+
+        # CPU serial (Raspberry Pi and some ARM boards)
+        try:
+            if os.path.isfile("/proc/cpuinfo"):
+                with open("/proc/cpuinfo", 'r', errors='ignore') as fp:
+                    for line in fp:
+                        if line.lower().startswith("serial"):
+                            sn = _valid_sn(line.split(":", 1)[-1])
+                            if sn:
+                                return sn
+        except Exception:
+            pass
+
+        # OS machine-id (stable per installation, readable by any user)
+        for filename in ["/etc/machine-id", "/var/lib/dbus/machine-id"]:
+            sn = _read_sn_file(filename)
+            if sn:
+                return sn
+
+        # MAC address based id (uuid.getnode returns a random value with multicast bit set when it fails)
+        node = uuid.getnode()
+        if not (node >> 40) & 0x01:
+            return str(uuid.UUID(int=node))
+    except Exception:
+        pass
+
+    return DEFAULT_DEVICE_SN
 #----------------------------------------------------------------------------------------------------------------------------------
 
 
